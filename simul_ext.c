@@ -109,6 +109,10 @@ int main(void)
         else if (strcmp(orden, "dir") == 0) {
             Directorio(directorio, &ext_blq_inodos);
         }
+        else if (strcmp(orden, "rename") == 0) {
+            if (Renombrar(directorio, &ext_blq_inodos, argumento1, argumento2) == 0)
+                modificado = 1;
+        }
         else if (strcmp(orden, "salir") == 0) {
             /* Se guarda todo y se termina */
             Grabarinodosydirectorio(directorio, &ext_blq_inodos, fent);
@@ -233,6 +237,32 @@ void Directorio(EXT_ENTRADA_DIR *directorio, EXT_BLQ_INODOS *inodos)
                 printf(" %u", pino->i_nbloque[j]);
         printf("\n");
     }
+}
+
+/* ======================================================================
+ * rename: cambia el nombre en la entrada del directorio.
+ * Devuelve 0 si se ha hecho y -1 si hay error.
+ * ====================================================================== */
+int Renombrar(EXT_ENTRADA_DIR *directorio, EXT_BLQ_INODOS *inodos,
+              char *nombreantiguo, char *nombrenuevo)
+{
+    int pos = BuscaFich(directorio, inodos, nombreantiguo);
+    if (pos < 0) {
+        printf("ERROR: Fichero %s no encontrado\n", nombreantiguo);
+        return -1;
+    }
+    if (BuscaFich(directorio, inodos, nombrenuevo) >= 0) {
+        printf("ERROR: El fichero %s ya existe\n", nombrenuevo);
+        return -1;
+    }
+    if (strlen(nombrenuevo) >= LEN_NFICH) {
+        printf("ERROR: El nombre %s es demasiado largo (max %d caracteres)\n",
+               nombrenuevo, LEN_NFICH - 1);
+        return -1;
+    }
+    memset(directorio[pos].dir_nfich, 0, LEN_NFICH);
+    strcpy(directorio[pos].dir_nfich, nombrenuevo);
+    return 0;
 }
 
 /* ======================================================================
