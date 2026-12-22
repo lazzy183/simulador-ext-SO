@@ -121,6 +121,13 @@ int main(void)
                        argumento1, fent) == 0)
                 modificado = 1;
         }
+        else if (strcmp(orden, "copy") == 0) {
+            if (Copiar(directorio, &ext_blq_inodos, &ext_bytemaps, &ext_superblock,
+                       memdatos, argumento1, argumento2, fent) == 0) {
+                modificado = 1;
+                grabardatos = 1;
+            }
+        }
         else if (strcmp(orden, "salir") == 0) {
             /* Se guarda todo y se termina */
             Grabarinodosydirectorio(directorio, &ext_blq_inodos, fent);
@@ -343,6 +350,86 @@ int Borrar(EXT_ENTRADA_DIR *directorio, EXT_BLQ_INODOS *inodos,
     /* 3. Vaciar la entrada del directorio */
     memset(directorio[pos].dir_nfich, 0, LEN_NFICH);
     directorio[pos].dir_inodo = NULL_INODO;
+    return 0;
+}
+
+/* ======================================================================
+ * copy: crea un fichero nuevo con el mismo contenido que el origen.
+ * Busca el primer inodo libre y, por cada bloque del origen, el primer
+ * bloque libre, copiando su contenido con memcpy. Funciona multibloque.
+ * ====================================================================== */
+int Copiar(EXT_ENTRADA_DIR *directorio, EXT_BLQ_INODOS *inodos,
+           EXT_BYTE_MAPS *ext_bytemaps, EXT_SIMPLE_SUPERBLOCK *ext_superblock,
+           EXT_DATOS *memdatos, char *nombreorigen, char *nombredestino, FILE *fich)
+{
+    (void)fich;
+    int posorig = BuscaFich(directorio, inodos, nombreorigen);
+    if (posorig < 0) {
+        printf("ERROR: Fichero %s no encontrado\n", nombreorigen);
+        return -1;
+    }
+    if (BuscaFich(directorio, inodos, nombredestino) >= 0) {
+        printf("ERROR: El fichero %s ya existe\n", nombredestino);
+        return -1;
+    }
+    if (strlen(nombredestino) >= LEN_NFICH) {
+        printf("ERROR: El nombre %s es demasiado largo (max %d caracteres)\n",
+               nombredestino, LEN_NFICH - 1);
+        return -1;
+    }
+
+    EXT_SIMPLE_INODE *porig = &inodos->blq_inodos[directorio[posorig].dir_inodo];
+
+    /* Primera entrada libre del directorio */
+    int posdest = -1;
+    for (int i = 1; i < MAX_FICHEROS; i++)
+        if (directorio[i].dir_inodo == NULL_INODO) { posdest = i; break; }
+
+    /* Primer inodo libre (0 y 1 reservados, 2 es el directorio) */
+    int inodest = -1;
+    for (int i = 3; i < MAX_INODOS; i++)
+        if (ext_bytemaps->bmap_inodos[i] == 0) { inodest = i; break; }
+
+    /* Bloques que necesita el origen */
+    int necesarios = 0;
+    for (int j = 0; j < MAX_NUMS_BLOQUE_INODO; j++)
+        if (porig->i_nbloque[j] != NULL_BLOQUE) necesarios++;
+
+    if (posdest < 0 || inodest < 0 ||
+        (unsigned int)necesarios > ext_superblock->s_free_blocks_count) {
+        printf("ERROR: No hay espacio libre para copiar %s\n", nombreorigen);
+        return -1;
+    }
+
+    /* Ocupar el inodo destino y copiar el tamano */
+    EXT_SIMPLE_INODE *pdest = &inodos->blq_inodos[inodest];
+    ext_bytemaps->bmap_inodos[inodest] = 1;
+    ext_superblock->s_free_inodes_count--;
+    pdest->size_fichero = porig->size_fichero;
+    for (int j = 0; j < MAX_NUMS_BLOQUE_INODO; j++)
+        pdest->i_nbloque[j] = NULL_BLOQUE;
+
+    /* Copiar bloque a bloque, en el mismo orden que el origen */
+    int k = 0;
+    for (int j = 0; j < MAX_NUMS_BLOQUE_INODO; j++) {
+        unsigned short borig = porig->i_nbloque[j];
+        if (borig == NULL_BLOQUE)
+            continue;
+        int blibre = -1;
+        for (int b = PRIM_BLOQUE_DATOS; b < MAX_BLOQUES_PARTICION; b++)
+            if (ext_bytemaps->bmap_bloques[b] == 0) { blibre = b; break; }
+
+        ext_bytemaps->bmap_bloques[blibre] = 1;
+        ext_superblock->s_free_blocks_count--;
+        pdest->i_nbloque[k++] = (unsigned short)blibre;
+        memcpy(memdatos[blibre - PRIM_BLOQUE_DATOS].dato,
+               memdatos[borig - PRIM_BLOQUE_DATOS].dato, SIZE_BLOQUE);
+    }
+
+    /* Nueva entrada del directorio */
+    memset(directorio[posdest].dir_nfich, 0, LEN_NFICH);
+    strcpy(directorio[posdest].dir_nfich, nombredestino);
+    directorio[posdest].dir_inodo = (unsigned short)inodest;
     return 0;
 }
 
