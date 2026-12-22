@@ -116,6 +116,11 @@ int main(void)
         else if (strcmp(orden, "imprimir") == 0) {
             Imprimir(directorio, &ext_blq_inodos, memdatos, argumento1);
         }
+        else if (strcmp(orden, "remove") == 0) {
+            if (Borrar(directorio, &ext_blq_inodos, &ext_bytemaps, &ext_superblock,
+                       argumento1, fent) == 0)
+                modificado = 1;
+        }
         else if (strcmp(orden, "salir") == 0) {
             /* Se guarda todo y se termina */
             Grabarinodosydirectorio(directorio, &ext_blq_inodos, fent);
@@ -299,6 +304,45 @@ int Imprimir(EXT_ENTRADA_DIR *directorio, EXT_BLQ_INODOS *inodos,
         tam = nbloques * SIZE_BLOQUE;
     texto[tam] = '\0';
     puts((char *)texto);
+    return 0;
+}
+
+/* ======================================================================
+ * remove: libera directorio, inodo y bloques (bytemaps y superbloque).
+ * El contenido fisico de los bloques no se borra.
+ * ====================================================================== */
+int Borrar(EXT_ENTRADA_DIR *directorio, EXT_BLQ_INODOS *inodos,
+           EXT_BYTE_MAPS *ext_bytemaps, EXT_SIMPLE_SUPERBLOCK *ext_superblock,
+           char *nombre, FILE *fich)
+{
+    (void)fich;
+    int pos = BuscaFich(directorio, inodos, nombre);
+    if (pos < 0) {
+        printf("ERROR: Fichero %s no encontrado\n", nombre);
+        return -1;
+    }
+
+    unsigned short ino = directorio[pos].dir_inodo;
+    EXT_SIMPLE_INODE *pino = &inodos->blq_inodos[ino];
+
+    /* 1. Liberar todos los bloques del fichero */
+    for (int j = 0; j < MAX_NUMS_BLOQUE_INODO; j++) {
+        unsigned short b = pino->i_nbloque[j];
+        if (b != NULL_BLOQUE && b < MAX_BLOQUES_PARTICION) {
+            ext_bytemaps->bmap_bloques[b] = 0;
+            ext_superblock->s_free_blocks_count++;
+        }
+        pino->i_nbloque[j] = NULL_BLOQUE;
+    }
+
+    /* 2. Liberar el inodo */
+    pino->size_fichero = 0;
+    ext_bytemaps->bmap_inodos[ino] = 0;
+    ext_superblock->s_free_inodes_count++;
+
+    /* 3. Vaciar la entrada del directorio */
+    memset(directorio[pos].dir_nfich, 0, LEN_NFICH);
+    directorio[pos].dir_inodo = NULL_INODO;
     return 0;
 }
 
