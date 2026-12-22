@@ -1,0 +1,197 @@
+/*
+ * simul_ext.c
+ * Simulador de un sistema de ficheros tipo ext muy simplificado.
+ *
+ * Autor: Jordi Machon Plaschy
+ * Asignatura: Sistemas Operativos (U-TAD), curso 2026-2027
+ *
+ * Estructura de particion.bin (100 bloques de 512 bytes):
+ *   bloque 0      -> superbloque
+ *   bloque 1      -> bytemaps de bloques e inodos
+ *   bloque 2      -> lista de inodos
+ *   bloque 3      -> directorio (20 entradas)
+ *   bloques 4..99 -> datos (los numeros de bloque de los inodos son absolutos)
+ *
+ * Todo el fichero se lee a memoria al arrancar. Tras cada comando que
+ * modifica la particion (rename, remove, copy) los metadatos se vuelven a
+ * escribir en particion.bin; los datos se escriben cuando cambian (copy)
+ * y siempre al salir.
+ */
+
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <ctype.h>
+#include "cabeceras.h"
+
+#define LONGITUD_COMANDO 100
+
+/* ---------- Prototipos ---------- */
+void Printbytemaps(EXT_BYTE_MAPS *ext_bytemaps);
+int  ComprobarComando(char *strcomando, char *orden, char *argumento1, char *argumento2);
+void LeeSuperBloque(EXT_SIMPLE_SUPERBLOCK *psup);
+int  BuscaFich(EXT_ENTRADA_DIR *directorio, EXT_BLQ_INODOS *inodos, char *nombre);
+void Directorio(EXT_ENTRADA_DIR *directorio, EXT_BLQ_INODOS *inodos);
+int  Renombrar(EXT_ENTRADA_DIR *directorio, EXT_BLQ_INODOS *inodos,
+               char *nombreantiguo, char *nombrenuevo);
+int  Imprimir(EXT_ENTRADA_DIR *directorio, EXT_BLQ_INODOS *inodos,
+              EXT_DATOS *memdatos, char *nombre);
+int  Borrar(EXT_ENTRADA_DIR *directorio, EXT_BLQ_INODOS *inodos,
+            EXT_BYTE_MAPS *ext_bytemaps, EXT_SIMPLE_SUPERBLOCK *ext_superblock,
+            char *nombre, FILE *fich);
+int  Copiar(EXT_ENTRADA_DIR *directorio, EXT_BLQ_INODOS *inodos,
+            EXT_BYTE_MAPS *ext_bytemaps, EXT_SIMPLE_SUPERBLOCK *ext_superblock,
+            EXT_DATOS *memdatos, char *nombreorigen, char *nombredestino, FILE *fich);
+void Grabarinodosydirectorio(EXT_ENTRADA_DIR *directorio, EXT_BLQ_INODOS *inodos, FILE *fich);
+void GrabarByteMaps(EXT_BYTE_MAPS *ext_bytemaps, FILE *fich);
+void GrabarSuperBloque(EXT_SIMPLE_SUPERBLOCK *ext_superblock, FILE *fich);
+void GrabarDatos(EXT_DATOS *memdatos, FILE *fich);
+
+/* ======================================================================
+ * main: carga la particion en memoria y ejecuta el bucle de comandos
+ * ====================================================================== */
+int main(void)
+{
+    char comando[LONGITUD_COMANDO];
+    char orden[LONGITUD_COMANDO];
+    char argumento1[LONGITUD_COMANDO];
+    char argumento2[LONGITUD_COMANDO];
+
+    EXT_SIMPLE_SUPERBLOCK ext_superblock;
+    EXT_BYTE_MAPS ext_bytemaps;
+    EXT_BLQ_INODOS ext_blq_inodos;
+    EXT_ENTRADA_DIR directorio[MAX_FICHEROS];
+    EXT_DATOS memdatos[MAX_BLOQUES_DATOS];
+    EXT_DATOS datosfich[MAX_BLOQUES_PARTICION];
+    int grabardatos = 0;   /* 1 si el comando ha modificado los bloques de datos */
+    int modificado;        /* 1 si el comando ha modificado metadatos */
+    FILE *fent;
+
+    /* Lectura del fichero completo de una sola vez, con control de errores */
+    fent = fopen("particion.bin", "r+b");
+    if (fent == NULL) {
+        printf("ERROR: no se puede abrir particion.bin\n");
+        return 1;
+    }
+    if (fread(&datosfich, SIZE_BLOQUE, MAX_BLOQUES_PARTICION, fent) != MAX_BLOQUES_PARTICION) {
+        printf("ERROR: particion.bin no tiene %d bloques de %d bytes\n",
+               MAX_BLOQUES_PARTICION, SIZE_BLOQUE);
+        fclose(fent);
+        return 1;
+    }
+
+    /* Reparto de los bloques leidos en las estructuras de memoria */
+    memcpy(&ext_superblock, &datosfich[0], SIZE_BLOQUE);
+    memcpy(&ext_bytemaps,   &datosfich[1], SIZE_BLOQUE);
+    memcpy(&ext_blq_inodos, &datosfich[2], SIZE_BLOQUE);
+    memcpy(&directorio,     &datosfich[3], MAX_FICHEROS * sizeof(EXT_ENTRADA_DIR));
+    memcpy(&memdatos,       &datosfich[PRIM_BLOQUE_DATOS], MAX_BLOQUES_DATOS * SIZE_BLOQUE);
+
+    /* Bucle de tratamiento de comandos */
+    for (;;) {
+        do {
+            printf(">> ");
+            fflush(stdout);
+            if (fgets(comando, LONGITUD_COMANDO, stdin) == NULL) {
+                /* Fin de la entrada (Ctrl+D): se sale guardando como con "salir" */
+                strcpy(comando, "salir");
+            }
+        } while (ComprobarComando(comando, orden, argumento1, argumento2) != 0);
+
+        modificado = 0;
+
+        if (strcmp(orden, "salir") == 0) {
+            /* Se guarda todo y se termina */
+            Grabarinodosydirectorio(directorio, &ext_blq_inodos, fent);
+            GrabarByteMaps(&ext_bytemaps, fent);
+            GrabarSuperBloque(&ext_superblock, fent);
+            GrabarDatos(memdatos, fent);
+            fclose(fent);
+            return 0;
+        }
+
+        /* Escritura de metadatos tras rename, remove y copy */
+        if (modificado) {
+            Grabarinodosydirectorio(directorio, &ext_blq_inodos, fent);
+            GrabarByteMaps(&ext_bytemaps, fent);
+            GrabarSuperBloque(&ext_superblock, fent);
+            if (grabardatos)
+                GrabarDatos(memdatos, fent);
+            grabardatos = 0;
+        }
+    }
+}
+
+/* ======================================================================
+ * ComprobarComando: separa la linea en orden y hasta dos argumentos y
+ * comprueba que la orden existe y lleva los argumentos necesarios.
+ * Devuelve 0 si el comando es valido y 1 si no.
+ * ====================================================================== */
+int ComprobarComando(char *strcomando, char *orden, char *argumento1, char *argumento2)
+{
+    char extra[LONGITUD_COMANDO];
+    int n;
+
+    orden[0] = argumento1[0] = argumento2[0] = '\0';
+    n = sscanf(strcomando, "%99s %99s %99s %99s", orden, argumento1, argumento2, extra);
+
+    if (n <= 0)              /* linea vacia: se vuelve a mostrar el prompt */
+        return 1;
+
+    /* Las ordenes no distinguen mayusculas (el enunciado usa "Copy") */
+    for (int i = 0; orden[i]; i++)
+        orden[i] = tolower((unsigned char)orden[i]);
+
+    if (strcmp(orden, "info") == 0 || strcmp(orden, "bytemaps") == 0 ||
+        strcmp(orden, "dir") == 0  || strcmp(orden, "salir") == 0) {
+        if (n == 1) return 0;
+        printf("ERROR: %s no lleva argumentos\n", orden);
+        return 1;
+    }
+    if (strcmp(orden, "imprimir") == 0 || strcmp(orden, "remove") == 0) {
+        if (n == 2) return 0;
+        printf("ERROR: uso: %s <fichero>\n", orden);
+        return 1;
+    }
+    if (strcmp(orden, "rename") == 0 || strcmp(orden, "copy") == 0) {
+        if (n == 3) return 0;
+        printf("ERROR: uso: %s <origen> <destino>\n", orden);
+        return 1;
+    }
+
+    printf("ERROR: Comando ilegal [bytemaps,copy,dir,info,imprimir,rename,remove,salir]\n");
+    return 1;
+}
+
+/* ======================================================================
+ * Funciones de escritura en particion.bin
+ * ====================================================================== */
+void Grabarinodosydirectorio(EXT_ENTRADA_DIR *directorio, EXT_BLQ_INODOS *inodos, FILE *fich)
+{
+    fseek(fich, 2 * SIZE_BLOQUE, SEEK_SET);
+    fwrite(inodos, SIZE_BLOQUE, 1, fich);
+    fseek(fich, 3 * SIZE_BLOQUE, SEEK_SET);
+    fwrite(directorio, sizeof(EXT_ENTRADA_DIR), MAX_FICHEROS, fich);
+    fflush(fich);
+}
+
+void GrabarByteMaps(EXT_BYTE_MAPS *ext_bytemaps, FILE *fich)
+{
+    fseek(fich, 1 * SIZE_BLOQUE, SEEK_SET);
+    fwrite(ext_bytemaps, SIZE_BLOQUE, 1, fich);
+    fflush(fich);
+}
+
+void GrabarSuperBloque(EXT_SIMPLE_SUPERBLOCK *ext_superblock, FILE *fich)
+{
+    fseek(fich, 0, SEEK_SET);
+    fwrite(ext_superblock, SIZE_BLOQUE, 1, fich);
+    fflush(fich);
+}
+
+void GrabarDatos(EXT_DATOS *memdatos, FILE *fich)
+{
+    fseek(fich, PRIM_BLOQUE_DATOS * SIZE_BLOQUE, SEEK_SET);
+    fwrite(memdatos, SIZE_BLOQUE, MAX_BLOQUES_DATOS, fich);
+    fflush(fich);
+}
