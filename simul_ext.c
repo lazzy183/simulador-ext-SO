@@ -113,6 +113,9 @@ int main(void)
             if (Renombrar(directorio, &ext_blq_inodos, argumento1, argumento2) == 0)
                 modificado = 1;
         }
+        else if (strcmp(orden, "imprimir") == 0) {
+            Imprimir(directorio, &ext_blq_inodos, memdatos, argumento1);
+        }
         else if (strcmp(orden, "salir") == 0) {
             /* Se guarda todo y se termina */
             Grabarinodosydirectorio(directorio, &ext_blq_inodos, fent);
@@ -262,6 +265,40 @@ int Renombrar(EXT_ENTRADA_DIR *directorio, EXT_BLQ_INODOS *inodos,
     }
     memset(directorio[pos].dir_nfich, 0, LEN_NFICH);
     strcpy(directorio[pos].dir_nfich, nombrenuevo);
+    return 0;
+}
+
+/* ======================================================================
+ * imprimir: concatena los bloques del fichero en el orden del inodo y
+ * los muestra como texto. Funciona para ficheros de varios bloques.
+ * ====================================================================== */
+int Imprimir(EXT_ENTRADA_DIR *directorio, EXT_BLQ_INODOS *inodos,
+             EXT_DATOS *memdatos, char *nombre)
+{
+    unsigned char texto[MAX_NUMS_BLOQUE_INODO * SIZE_BLOQUE + 1];
+    int pos = BuscaFich(directorio, inodos, nombre);
+    if (pos < 0) {
+        printf("ERROR: Fichero %s no encontrado\n", nombre);
+        return -1;
+    }
+
+    EXT_SIMPLE_INODE *pino = &inodos->blq_inodos[directorio[pos].dir_inodo];
+    int nbloques = 0;
+    for (int j = 0; j < MAX_NUMS_BLOQUE_INODO; j++) {
+        unsigned short b = pino->i_nbloque[j];
+        if (b == NULL_BLOQUE)
+            continue;
+        /* memdatos[0] corresponde al bloque absoluto PRIM_BLOQUE_DATOS */
+        memcpy(&texto[nbloques * SIZE_BLOQUE], memdatos[b - PRIM_BLOQUE_DATOS].dato, SIZE_BLOQUE);
+        nbloques++;
+    }
+
+    /* Solo se muestran los bytes utiles: se corta en size_fichero */
+    unsigned int tam = pino->size_fichero;
+    if (tam > (unsigned int)(nbloques * SIZE_BLOQUE))
+        tam = nbloques * SIZE_BLOQUE;
+    texto[tam] = '\0';
+    puts((char *)texto);
     return 0;
 }
 
