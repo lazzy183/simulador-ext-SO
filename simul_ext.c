@@ -100,7 +100,16 @@ int main(void)
 
         modificado = 0;
 
-        if (strcmp(orden, "salir") == 0) {
+        if (strcmp(orden, "info") == 0) {
+            LeeSuperBloque(&ext_superblock);
+        }
+        else if (strcmp(orden, "bytemaps") == 0) {
+            Printbytemaps(&ext_bytemaps);
+        }
+        else if (strcmp(orden, "dir") == 0) {
+            Directorio(directorio, &ext_blq_inodos);
+        }
+        else if (strcmp(orden, "salir") == 0) {
             /* Se guarda todo y se termina */
             Grabarinodosydirectorio(directorio, &ext_blq_inodos, fent);
             GrabarByteMaps(&ext_bytemaps, fent);
@@ -161,6 +170,69 @@ int ComprobarComando(char *strcomando, char *orden, char *argumento1, char *argu
 
     printf("ERROR: Comando ilegal [bytemaps,copy,dir,info,imprimir,rename,remove,salir]\n");
     return 1;
+}
+
+/* ======================================================================
+ * info: muestra los campos del superbloque
+ * ====================================================================== */
+void LeeSuperBloque(EXT_SIMPLE_SUPERBLOCK *psup)
+{
+    printf("Bloque %u Bytes\n", psup->s_block_size);
+    printf("inodos particion = %u\n", psup->s_inodes_count);
+    printf("inodos libres = %u\n", psup->s_free_inodes_count);
+    printf("Bloques particion = %u\n", psup->s_blocks_count);
+    printf("Bloques libres = %u\n", psup->s_free_blocks_count);
+    printf("Primer bloque de datos = %u\n", psup->s_first_data_block);
+}
+
+/* ======================================================================
+ * bytemaps: bytemap de inodos completo y 25 primeros de bloques
+ * ====================================================================== */
+void Printbytemaps(EXT_BYTE_MAPS *ext_bytemaps)
+{
+    int i;
+    printf("Inodos :");
+    for (i = 0; i < MAX_INODOS; i++)
+        printf("%d ", ext_bytemaps->bmap_inodos[i]);
+    printf("\nBloques [0-25] :");
+    for (i = 0; i < 25; i++)
+        printf("%d ", ext_bytemaps->bmap_bloques[i]);
+    printf("\n");
+}
+
+/* ======================================================================
+ * BuscaFich: devuelve la posicion en el directorio del fichero con ese
+ * nombre (distingue mayusculas) o -1 si no existe. Se salta la entrada
+ * 0, que es el propio directorio ".".
+ * ====================================================================== */
+int BuscaFich(EXT_ENTRADA_DIR *directorio, EXT_BLQ_INODOS *inodos, char *nombre)
+{
+    (void)inodos;
+    for (int i = 1; i < MAX_FICHEROS; i++) {
+        if (directorio[i].dir_inodo != NULL_INODO &&
+            strcmp(directorio[i].dir_nfich, nombre) == 0)
+            return i;
+    }
+    return -1;
+}
+
+/* ======================================================================
+ * dir: lista nombre, tamano, inodo y bloques de cada fichero
+ * ====================================================================== */
+void Directorio(EXT_ENTRADA_DIR *directorio, EXT_BLQ_INODOS *inodos)
+{
+    for (int i = 1; i < MAX_FICHEROS; i++) {
+        unsigned short ino = directorio[i].dir_inodo;
+        if (ino == NULL_INODO || ino >= MAX_INODOS)
+            continue;
+        EXT_SIMPLE_INODE *pino = &inodos->blq_inodos[ino];
+        printf("%-16s tamaño:%-8u inodo:%u bloques:", directorio[i].dir_nfich,
+               pino->size_fichero, ino);
+        for (int j = 0; j < MAX_NUMS_BLOQUE_INODO; j++)
+            if (pino->i_nbloque[j] != NULL_BLOQUE)
+                printf(" %u", pino->i_nbloque[j]);
+        printf("\n");
+    }
 }
 
 /* ======================================================================
